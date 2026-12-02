@@ -1,0 +1,21 @@
+{
+  "name": "@armstrong/site-scanner-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Free Chrome extension: scan any page with the shared @armstrong/rules. No account, no AI, nothing leaves the browser.",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0",
+    "vitest": "^4.1.10"
+  }
+}
