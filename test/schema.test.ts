@@ -18,10 +18,10 @@ describe('validateBlock', () => {
 	});
 	it('flags missing @context and required props, warns on recommended', () => {
 		const b = validateBlock(JSON.stringify({ '@type': 'Organization' }));
-		expect(b.valid).toBe(false);
+		expect(b.valid).toBe(false); // missing @context is an error
 		const msgs = b.details.map((d) => d.message).join('\n');
 		expect(msgs).toContain('Missing @context');
-		expect(msgs).toContain('Organization is missing required "name"');
+		expect(msgs).toContain('Organization should have "name"');
 		expect(msgs).toContain('should have "logo"');
 	});
 	it('passes a complete Organization', () => {
@@ -108,13 +108,52 @@ describe('noise control', () => {
 		const html = ld({ '@context': 'https://schema.org', '@type': 'NewsMediaOrganization', name: 'N', url: 'https://n.com', logo: 'https://n.com/l.png', sameAs: 'https://x.com/n', founder: [{ '@type': 'Person', name: 'F' }] });
 		const r = analyzeSchema(html, 'https://n.com/news');
 		expect(r.summary.warnings).toBe(0);
-		expect(r.missing).toEqual([]);
-		expect(validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@type': 'NewsMediaOrganization' })).valid).toBe(false);
+		expect(r.missing).toEqual(['WebSite']);
+		expect(validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@type': 'Product', name: 'P' })).details.map((d) => d.message)).toContain('Product is missing required "offers" or "review" or "aggregateRating"');
 	});
 	it('ignores rhetorical headline questions outside an FAQ section', () => {
 		const html = '<h2>Do you struggle with churn?</h2><p>We help.</p><h2>Which products drive repeat buys?</h2><p>Find out.</p>';
 		expect(readSignals(html, 'https://a.com/').faqs).toEqual([]);
 		const withFaq = '<section class="faq_component"><h3>Is it free?</h3><p>Yes.</p><h3>Can I cancel?</h3><p>Any time.</p></section>';
 		expect(readSignals(withFaq, 'https://a.com/').faqs).toHaveLength(2);
+	});
+});
+
+describe('review fixes', () => {
+	it('stays fast on hostile HTML', () => {
+		const t = Date.now();
+		analyzeSchema('<details><summary>'.repeat(120_000), 'https://a.com/');
+		analyzeSchema('<script type=application/ld+json>'.repeat(60_000), 'https://a.com/');
+		analyzeSchema('<meta name="x" '.repeat(120_000), 'https://a.com/');
+		expect(Date.now() - t).toBeLessThan(5000);
+	});
+	it('normalises schema.org URLs in @type arrays', () => {
+		const b = validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@type': ['http://schema.org/Product'] }));
+		expect(b.type).toBe('Product');
+		expect(b.valid).toBe(false);
+	});
+	it('handles @graph given as an object, nested arrays and odd shapes', () => {
+		expect(validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@graph': { '@type': 'WebSite' } })).details.map((d) => d.message)).toContain('WebSite is missing required "name"');
+		expect(validateBlock(JSON.stringify([[{ '@context': 'https://schema.org', '@type': 'WebSite', name: 'A', url: 'https://a.com' }]])).valid).toBe(true);
+		for (const raw of ['null', '3', '"x"', '[]', '{"@type":null}', '{"@context":"https://schema.org","@type":"Event","location":null}']) {
+			expect(() => validateBlock(raw)).not.toThrow();
+		}
+	});
+	it('does not flag @id reference nodes', () => {
+		const b = validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@type': 'BlogPosting', headline: 'H', author: { '@type': 'Person', '@id': 'https://a.com/#me' }, image: { '@type': 'ImageObject', '@id': 'https://a.com/#logo' } }));
+		expect(b.details.filter((d) => d.severity === 'error')).toEqual([]);
+	});
+	it('keeps the original meaning of missing on inner pages', () => {
+		expect(analyzeSchema('<title>P</title>', 'https://a.com/p').missing).toEqual(['Organization', 'WebSite']);
+	});
+	it('checks Event location address', () => {
+		const b = validateBlock(JSON.stringify({ '@context': 'https://schema.org', '@type': 'Event', name: 'E', startDate: '2026-01-01', location: { '@type': 'Place', name: 'Hall' } }));
+		expect(b.details.map((d) => d.message)).toContain('Event location needs an address (or use VirtualLocation)');
+	});
+	it('leaves unknown values out of suggestions and lists them as todo', () => {
+		const html = '<title>Demo | Acme</title><iframe src="https://player.vimeo.com/video/1"></iframe>' + ld({ '@context': 'https://schema.org', '@type': 'Organization', name: 'Acme' });
+		const v = analyzeSchema(html, 'https://acme.com/demo').suggestions.find((s) => s.type === 'VideoObject')!;
+		expect(v.todo).toContain('uploadDate');
+		expect(JSON.stringify(v.jsonLd)).not.toMatch(/YYYY|…/);
 	});
 });

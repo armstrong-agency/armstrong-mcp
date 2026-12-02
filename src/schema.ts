@@ -25,6 +25,8 @@ export interface SchemaSuggestion {
 	type: string;
 	reason: string;
 	jsonLd: Record<string, unknown>;
+	/** Properties to fill in by hand before pasting (left out of jsonLd rather than faked). */
+	todo?: string[];
 }
 
 export interface SchemaResult {
@@ -44,29 +46,31 @@ interface TypeRule {
 
 // Property names: "a|b" means either is fine.
 const RULES: Record<string, TypeRule> = {
-	Organization: { required: ['name'], recommended: ['url', 'logo', 'sameAs'] },
-	Corporation: { required: ['name'], recommended: ['url', 'logo', 'sameAs'] },
+	Organization: { required: [], recommended: ['name', 'url', 'logo', 'sameAs'] },
+	Corporation: { required: [], recommended: ['name', 'url', 'logo', 'sameAs'] },
 	LocalBusiness: { required: ['name', 'address'], recommended: ['telephone', 'url', 'openingHoursSpecification', 'geo'] },
 	WebSite: { required: ['name', 'url'], recommended: ['potentialAction'] },
-	WebPage: { required: ['name|headline'], recommended: ['url', 'description'] },
-	Article: { required: ['headline'], recommended: ['author', 'datePublished', 'image', 'dateModified'] },
-	BlogPosting: { required: ['headline'], recommended: ['author', 'datePublished', 'image', 'dateModified'] },
-	NewsArticle: { required: ['headline'], recommended: ['author', 'datePublished', 'image', 'dateModified'] },
+	WebPage: { required: [], recommended: ['name|headline', 'url', 'description'] },
+	// Google has no required Article properties; these are its recommended ones.
+	Article: { required: [], recommended: ['headline', 'author', 'datePublished', 'image', 'dateModified'] },
+	BlogPosting: { required: [], recommended: ['headline', 'author', 'datePublished', 'image', 'dateModified'] },
+	NewsArticle: { required: [], recommended: ['headline', 'author', 'datePublished', 'image', 'dateModified'] },
 	FAQPage: { required: ['mainEntity'], recommended: [] },
 	Question: { required: ['name', 'acceptedAnswer'], recommended: [] },
 	Answer: { required: ['text'], recommended: [] },
 	HowTo: { required: ['name', 'step'], recommended: ['totalTime', 'image'] },
 	BreadcrumbList: { required: ['itemListElement'], recommended: [] },
 	ListItem: { required: ['position'], recommended: ['name', 'item'] },
-	Product: { required: ['name'], recommended: ['offers|review|aggregateRating', 'image', 'description', 'brand'] },
+	Product: { required: ['name', 'offers|review|aggregateRating'], recommended: ['image', 'description', 'brand'] },
 	SoftwareApplication: { required: ['name', 'offers|aggregateRating'], recommended: ['applicationCategory', 'operatingSystem'] },
 	Offer: { required: ['price|priceSpecification', 'priceCurrency|priceSpecification'], recommended: ['availability', 'url'] },
+	AggregateOffer: { required: ['lowPrice', 'priceCurrency'], recommended: ['highPrice', 'offerCount'] },
 	Event: { required: ['name', 'startDate', 'location'], recommended: ['endDate', 'image', 'description', 'offers', 'organizer'] },
 	VideoObject: { required: ['name', 'thumbnailUrl', 'uploadDate'], recommended: ['description', 'contentUrl|embedUrl', 'duration'] },
 	ImageObject: { required: ['contentUrl|url'], recommended: [] },
 	MediaObject: { required: ['contentUrl|embedUrl|url'], recommended: ['name'] },
 	Person: { required: ['name'], recommended: ['url', 'sameAs'] },
-	Review: { required: ['author', 'reviewRating|reviewBody'], recommended: ['itemReviewed'] },
+	Review: { required: ['author', 'reviewRating'], recommended: ['itemReviewed', 'reviewBody'] },
 	AggregateRating: { required: ['ratingValue', 'ratingCount|reviewCount'], recommended: ['bestRating'] },
 	JobPosting: { required: ['title', 'description', 'datePosted', 'hiringOrganization', 'jobLocation|jobLocationType'], recommended: ['validThrough', 'baseSalary', 'employmentType'] },
 };
@@ -75,6 +79,10 @@ const URL_PROPS = new Set(['url', 'logo', 'image', 'thumbnailUrl', 'contentUrl',
 const DATE_PROPS = new Set(['datePublished', 'dateModified', 'uploadDate', 'startDate', 'endDate', 'datePosted', 'validThrough']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
+function safeCodePoint(n: number): string {
+	return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+}
+
 export function decodeEntities(s: string): string {
 	return s
 		.replace(/&quot;/g, '"')
@@ -82,18 +90,37 @@ export function decodeEntities(s: string): string {
 		.replace(/&lt;/g, '<')
 		.replace(/&gt;/g, '>')
 		.replace(/&nbsp;/g, ' ')
-		.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+		.replace(/&#x([0-9a-f]+);/gi, (_, n) => safeCodePoint(parseInt(n, 16)))
+		.replace(/&#(\d+);/g, (_, n) => safeCodePoint(Number(n)))
 		.replace(/&amp;/g, '&');
 }
 
-export function extractJsonLd(html: string): string[] {
-	const out: string[] = [];
-	const re = /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
+/** Max HTML scanned; keeps every regex linear-time on hostile pages. */
+export const MAX_HTML = 1_500_000;
+
+/**
+ * Find elements by opening-tag regex (must be bounded, global) and return their inner HTML,
+ * locating the closing tag with indexOf so scanning stays linear.
+ */
+export function scanElements(html: string, open: RegExp, close: string, maxInner = 200_000, limit = 200): Array<{ tag: string; inner: string; index: number }> {
+	const out: Array<{ tag: string; inner: string; index: number }> = [];
+	const lower = html.toLowerCase();
+	open.lastIndex = 0;
 	let m: RegExpExecArray | null;
-	while ((m = re.exec(html))) {
-		out.push(m[1].replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '').trim());
+	while ((m = open.exec(html)) && out.length < limit) {
+		const start = m.index + m[0].length;
+		const end = lower.indexOf(close, start);
+		if (end < 0) break; // no closer anywhere after this point: nothing more to find
+		if (end - start <= maxInner) out.push({ tag: m[0], inner: html.slice(start, end), index: m.index });
+		open.lastIndex = end + close.length;
 	}
 	return out;
+}
+
+export function extractJsonLd(html: string): string[] {
+	return scanElements(html.slice(0, MAX_HTML), /<script\b[^>]{0,500}>/gi, '</script>', 500_000, 100)
+		.filter((e) => /type\s*=\s*["']?application\/ld\+json/i.test(e.tag))
+		.map((e) => e.inner.replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '').trim());
 }
 
 /** Organization and its common subtypes (NewsMediaOrganization, Corporation, LocalBusiness, …). */
@@ -103,8 +130,9 @@ export function isOrgType(t: string): boolean {
 
 function typesOf(node: Node): string[] {
 	const t = node['@type'];
-	if (Array.isArray(t)) return t.filter((x): x is string => typeof x === 'string');
-	return typeof t === 'string' ? [t.replace(/^https?:\/\/schema\.org\//, '')] : [];
+	const norm = (x: string) => x.replace(/^https?:\/\/schema\.org\//i, '').replace(/^schema:/, '');
+	if (Array.isArray(t)) return t.filter((x): x is string => typeof x === 'string').map(norm);
+	return typeof t === 'string' ? [norm(t)] : [];
 }
 
 function isEmpty(v: unknown): boolean {
@@ -119,7 +147,12 @@ function hasProp(node: Node, spec: string): boolean {
 }
 
 function asArray(v: unknown): unknown[] {
-	return Array.isArray(v) ? v : v === undefined ? [] : [v];
+	return Array.isArray(v) ? (v as unknown[]).flat(4) : v === undefined || v === null ? [] : [v];
+}
+
+/** A node that only points at another entity ({"@type","@id"}) is a reference, not a full entity. */
+function isReference(node: Node): boolean {
+	return Object.keys(node).every((k) => k === '@type' || k === '@id') && '@id' in node;
 }
 
 function checkUrlValue(v: unknown, path: string, issues: SchemaIssue[]) {
@@ -145,7 +178,7 @@ export function validateNode(node: Node, path: string, issues: SchemaIssue[], de
 	}
 	for (const type of types) {
 		const rule = RULES[type] ?? (isOrgType(type) ? RULES.Organization : undefined);
-		if (!rule) continue;
+		if (!rule || isReference(node)) continue;
 		for (const req of rule.required) {
 			if (!hasProp(node, req)) issues.push({ severity: 'error', message: `${type} is missing required "${req.replace(/\|/g, '" or "')}"`, path });
 		}
@@ -161,6 +194,12 @@ export function validateNode(node: Node, path: string, issues: SchemaIssue[], de
 				issues.push({ severity: 'error', message: 'FAQPage mainEntity items must be @type Question', path: `${path}.mainEntity[${i}]` });
 			}
 		});
+	}
+	if (types.includes('Event') && node.location && typeof node.location === 'object') {
+		const loc = asArray(node.location)[0] as Node;
+		if (loc && !typesOf(loc).includes('VirtualLocation') && isEmpty(loc.address) && !isReference(loc)) {
+			issues.push({ severity: 'error', message: 'Event location needs an address (or use VirtualLocation)', path: `${path}.location` });
+		}
 	}
 	if (types.includes('BreadcrumbList')) {
 		asArray(node.itemListElement).forEach((li, i) => {
@@ -193,7 +232,7 @@ export function validateBlock(raw: string): SchemaBlock {
 		return { type: 'Invalid', valid: false, issues: [msg], details: [{ severity: 'error', message: msg }] };
 	}
 	const details: SchemaIssue[] = [];
-	const roots = Array.isArray(data) ? data : [data];
+	const roots = Array.isArray(data) ? (data as unknown[]).flat(4) : [data];
 	const typeNames: string[] = [];
 	roots.forEach((root, i) => {
 		const base = Array.isArray(data) ? `$[${i}]` : '$';
@@ -207,8 +246,8 @@ export function validateBlock(raw: string): SchemaBlock {
 		else if (ctxStr && !/schema\.org/i.test(ctxStr)) details.push({ severity: 'warning', message: `@context is not schema.org (${ctxStr.slice(0, 60)})`, path: base });
 		else if (/^http:\/\//i.test(ctxStr)) details.push({ severity: 'warning', message: 'Use https://schema.org for @context', path: base });
 		const graph = (root as Node)['@graph'];
-		if (Array.isArray(graph)) {
-			graph.forEach((g, j) => {
+		if (graph !== undefined && graph !== null) {
+			asArray(graph).forEach((g, j) => {
 				if (g && typeof g === 'object') {
 					const t = typesOf(g as Node);
 					typeNames.push(...t);
@@ -248,12 +287,17 @@ function stripTags(s: string): string {
 	return decodeEntities(s.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
-function meta(html: string, key: string): string | undefined {
-	const re = new RegExp(`<meta\\b[^>]*(?:property|name)\\s*=\\s*["']${key.replace(/[:.]/g, '\\$&')}["'][^>]*>`, 'i');
-	const tag = html.match(re)?.[0];
-	const c = tag?.match(/content\s*=\s*"([^"]*)"|content\s*=\s*'([^']*)'/i);
-	const v = c?.[1] ?? c?.[2];
-	return v ? decodeEntities(v).trim() : undefined;
+/** Read every <meta> tag once into a lowercase name/property -> content map (first wins). */
+export function metaMap(html: string): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const m of html.matchAll(/<meta\b[^<>]{0,1000}>/gi)) {
+		const tag = m[0];
+		const key = tag.match(/(?:property|name)\s*=\s*["']([^"']{1,100})["']/i)?.[1]?.toLowerCase();
+		const c = tag.match(/content\s*=\s*"([^"]*)"|content\s*=\s*'([^']*)'/i);
+		const v = c?.[1] ?? c?.[2];
+		if (key && v && !out.has(key)) out.set(key, decodeEntities(v).trim());
+	}
+	return out;
 }
 
 function abs(u: string | undefined, base: string): string | undefined {
@@ -283,12 +327,17 @@ export interface PageSignals {
 
 const SOCIAL = /^(https?:)?\/\/(www\.)?(twitter\.com|x\.com|linkedin\.com|facebook\.com|instagram\.com|youtube\.com|github\.com|tiktok\.com)\/[^"'\s]+/i;
 
-export function readSignals(html: string, pageUrl: string): PageSignals {
+export function readSignals(fullHtml: string, pageUrl: string): PageSignals {
+	const html = fullHtml.slice(0, MAX_HTML);
+	const metas = metaMap(html);
+	const meta = (_h: string, key: string) => metas.get(key) || undefined;
 	const u = new URL(pageUrl);
-	const rawTitle = meta(html, 'og:title') ?? stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+	const rawTitle = meta(html, 'og:title') ?? stripTags(scanElements(html, /<title\b[^<>]{0,200}>/gi, '</title>', 2000, 1)[0]?.inner ?? '');
 	const faqs: Array<{ q: string; a: string }> = [];
 	// <details><summary>Q</summary>A</details>
-	for (const m of html.matchAll(/<details\b[^>]*>\s*<summary\b[^>]*>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi)) {
+	for (const d of scanElements(html, /<details\b[^>]{0,500}>/gi, '</details>', 20_000, 40)) {
+		const m = d.inner.match(/^\s*<summary\b[^>]{0,500}>([\s\S]*?)<\/summary>([\s\S]*)$/i);
+		if (!m) continue;
 		const q = stripTags(m[1]);
 		const a = stripTags(m[2]);
 		if (q && a) faqs.push({ q, a });
@@ -367,7 +416,7 @@ export function suggestMarkup(html: string, pageUrl: string, present: Set<string
 	if (s.faqs.length >= 2 && !has('FAQPage')) {
 		out.push({
 			type: 'FAQPage',
-			reason: `Found ${s.faqs.length} question-and-answer pairs on the page.`,
+			reason: `Found ${s.faqs.length} question-and-answer pairs on the page. Google only shows FAQ rich results for well-known government and health sites, but the markup still helps AI answers.`,
 			jsonLd: { '@context': ctx, '@type': 'FAQPage', mainEntity: s.faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a.slice(0, 1000) } })) },
 		});
 	}
@@ -383,20 +432,24 @@ export function suggestMarkup(html: string, pageUrl: string, present: Set<string
 		out.push({
 			type: 'BlogPosting',
 			reason: 'Looks like an article or blog post.',
-			jsonLd: clean({ '@context': ctx, '@type': 'BlogPosting', headline: s.title, description: s.description, image: s.image, datePublished: s.published ?? 'YYYY-MM-DD', author: { '@type': s.author ? 'Person' : 'Organization', name: s.author ?? name }, publisher: { '@type': 'Organization', name, logo: s.logo } , mainEntityOfPage: pageUrl }),
+			jsonLd: clean({ '@context': ctx, '@type': 'BlogPosting', headline: s.title, description: s.description, image: s.image, datePublished: s.published, author: s.author ? { '@type': 'Person', name: s.author } : undefined, publisher: clean({ '@type': 'Organization', name, logo: s.logo }), mainEntityOfPage: pageUrl }),
+			todo: [...(s.published ? [] : ['datePublished']), ...(s.author ? [] : ['author (a Person with name and url)']), ...(s.image ? [] : ['image'])],
 		});
 	}
 	if (s.videos.length && !has('VideoObject')) {
 		out.push({
 			type: 'VideoObject',
 			reason: `Page embeds ${s.videos.length} video${s.videos.length > 1 ? 's' : ''}.`,
-			jsonLd: clean({ '@context': ctx, '@type': 'VideoObject', name: s.title ?? 'Video title', description: s.description ?? 'Video description', thumbnailUrl: s.image ?? 'https://…/thumbnail.jpg', uploadDate: 'YYYY-MM-DD', embedUrl: s.videos[0] }),
+			jsonLd: clean({ '@context': ctx, '@type': 'VideoObject', name: s.title, description: s.description, thumbnailUrl: s.image, embedUrl: s.videos[0] }),
+			todo: ['uploadDate', ...(s.title ? ['check name matches the video'] : ['name']), ...(s.image ? [] : ['thumbnailUrl'])],
 		});
 	}
 	if (!s.isHome && !has('WebPage', 'AboutPage', 'ContactPage', 'CollectionPage', 'FAQPage', 'Article', 'BlogPosting', 'NewsArticle') && out.length === 0) {
 		out.push({ type: 'WebPage', reason: 'Basic page markup with name and description.', jsonLd: clean({ '@context': ctx, '@type': 'WebPage', name: s.title, description: s.description, url: pageUrl }) });
 	}
-	const missing = out.filter((x) => ['Organization', 'WebSite'].includes(x.type)).map((x) => x.type);
+	// Back-compat: same meaning as the original tool (site-wide basics not found on this page).
+	const missing = [...(hasOrg ? [] : ['Organization']), ...(has('WebSite') ? [] : ['WebSite'])];
+	for (const x of out) if (x.todo && x.todo.length === 0) delete x.todo;
 	return { missing, suggestions: out };
 }
 
