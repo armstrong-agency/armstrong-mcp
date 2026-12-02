@@ -14,6 +14,7 @@ import { listPrompts, getPromptContent, PROMPTS } from './prompts';
 import { auditPage } from './audit';
 import { detectConvention, extractTokens, checkSchema } from './checks';
 import { scorecard26, checkAiReadiness } from './scorecard';
+import { checkLinks } from './links';
 
 export function buildServer(env: Env): Server {
 	const server = new Server(
@@ -167,6 +168,17 @@ export function buildServer(env: Env): Server {
 					required: ['url'],
 				},
 			},
+			{
+				name: 'check_links',
+				description: 'Find broken links on a page, or on every page in a sitemap (up to 20 pages, 150 links). Each broken link comes with a suggested fix. Rule-based, no AI.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						url: { type: 'string', description: 'A page URL to check' },
+						sitemap: { type: 'string', description: 'A sitemap.xml URL; checks the pages it lists' },
+					},
+				},
+			},
 		],
 	}));
 
@@ -249,6 +261,21 @@ export function buildServer(env: Env): Server {
 			};
 		}
 		
+		if (request.params.name === 'check_links') {
+			const raw = (request.params.arguments ?? {}) as Record<string, unknown>;
+			const pick = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+			const args = { url: pick(raw.url), sitemap: pick(raw.sitemap) };
+			if (!args.url && !args.sitemap) {
+				return { isError: true, content: [{ type: 'text', text: 'Pass a url or sitemap (a string).' }] };
+			}
+			try {
+				const result = await checkLinks(args);
+				return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+			} catch (e) {
+				return { isError: true, content: [{ type: 'text', text: `check_links failed: ${(e as Error).message}` }] };
+			}
+		}
+
 		throw new Error(`Unknown tool: ${request.params.name}`);
 	});
 
