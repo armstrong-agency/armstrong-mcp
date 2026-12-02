@@ -1,37 +1,45 @@
 import { loadPage } from './page';
-import { parseHTML } from './evaluator/parser';
-import { evaluate, type PageContext } from './evaluator/engine';
-import { allRules } from './evaluator/rules';
+import { buildPageContext, builtinRules, evaluate } from '../packages/rules/src/index';
+import type { EvaluationResult } from '../packages/rules/src/index';
 import type { Env } from './types';
+
+const CATEGORIES = ['seo', 'accessibility', 'performance', 'best-practices'] as const;
+
+/** Shape audit_page returns: score plus failed findings, grouped by category. */
+export function formatAudit(result: EvaluationResult) {
+	const failed = result.results.filter((r) => !r.passed);
+	const findings = failed.flatMap((r) =>
+		r.violations.map((v) => ({
+			ruleId: r.rule.id,
+			rule: r.rule.name,
+			category: r.rule.category,
+			severity: v.severity,
+			message: v.message,
+			...(v.target ? { target: v.target } : {}),
+			...(v.suggestion ? { fix: v.suggestion } : {}),
+		})),
+	);
+	const byCategory = Object.fromEntries(
+		CATEGORIES.map((c) => {
+			const inCat = result.results.filter((r) => r.rule.category === c);
+			return [c, { checked: inCat.length, failed: inCat.filter((r) => !r.passed).length }];
+		}),
+	);
+	return {
+		url: result.url,
+		score: result.score,
+		summary: { ...result.summary, byCategory },
+		findings,
+		passed: result.results.filter((r) => r.passed).map((r) => r.rule.id),
+	};
+}
+
+/** Pure part of the audit: HTML in, findings out. */
+export function auditHtml(url: string, html: string) {
+	return formatAudit(evaluate(builtinRules, buildPageContext(url, html)));
+}
 
 export async function auditPage(url: string, env: Env) {
 	const page = await loadPage(url, env);
-	const doc = parseHTML(page.html);
-
-	const ctx: PageContext = {
-		url: page.finalUrl,
-		html: page.html,
-		headers: page.headers,
-		doc,
-	};
-
-	const result = await evaluate(allRules, ctx);
-
-	return {
-		url: page.finalUrl,
-		score: result.score,
-		maxScore: result.maxScore,
-		violations: result.violations,
-		summary: {
-			total: allRules.length,
-			passed: allRules.length - result.violations.length,
-			failed: result.violations.length,
-			byCategory: {
-				seo: result.violations.filter((v) => v.category === 'seo').length,
-				accessibility: result.violations.filter((v) => v.category === 'accessibility').length,
-				performance: result.violations.filter((v) => v.category === 'performance').length,
-				'best-practices': result.violations.filter((v) => v.category === 'best-practices').length,
-			},
-		},
-	};
+	return auditHtml(page.finalUrl, page.html);
 }

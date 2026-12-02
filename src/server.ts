@@ -184,8 +184,16 @@ export function buildServer(env: Env): Server {
 
 	server.setRequestHandler(CallToolRequestSchema, async (request) => {
 		if (request.params.name === 'audit_page') {
-			const args = request.params.arguments as { url: string };
-			const result = await auditPage(args.url, env);
+			const args = (request.params.arguments ?? {}) as { url?: unknown };
+			if (typeof args.url !== 'string' || !args.url) {
+				return { isError: true, content: [{ type: 'text', text: 'audit_page needs a url (string).' }] };
+			}
+			let result;
+			try {
+				result = await auditPage(args.url, env);
+			} catch (err) {
+				return { isError: true, content: [{ type: 'text', text: `Could not audit ${args.url}: ${err instanceof Error ? err.message : String(err)}` }] };
+			}
 			return {
 				content: [
 					{
