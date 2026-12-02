@@ -21,7 +21,7 @@ describe('Phase 0: Scaffold', () => {
 		);
 		
 		expect(result).toBeDefined();
-		expect((result as any).tools.length).toBe(6);
+		expect((result as any).tools.length).toBe(7);
 		const toolNames = (result as any).tools.map((t: any) => t.name);
 		expect(toolNames).toContain('audit_page');
 		expect(toolNames).toContain('scorecard_26');

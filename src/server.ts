@@ -14,6 +14,7 @@ import { listPrompts, getPromptContent, PROMPTS } from './prompts';
 import { auditPage } from './audit';
 import { detectConvention, extractTokens, checkSchema } from './checks';
 import { scorecard26, checkAiReadiness } from './scorecard';
+import { checkLinks } from './links';
 
 export function buildServer(env: Env): Server {
 	const server = new Server(
@@ -167,6 +168,17 @@ export function buildServer(env: Env): Server {
 					required: ['url'],
 				},
 			},
+			{
+				name: 'check_links',
+				description: 'Find broken links on a page, or on every page in a sitemap (up to 20 pages, 150 links). Each broken link comes with a suggested fix. Rule-based, no AI.',
+				inputSchema: {
+					type: 'object',
+					properties: {
+						url: { type: 'string', description: 'A page URL to check' },
+						sitemap: { type: 'string', description: 'A sitemap.xml URL; checks the pages it lists' },
+					},
+				},
+			},
 		],
 	}));
 
@@ -249,6 +261,12 @@ export function buildServer(env: Env): Server {
 			};
 		}
 		
+		if (request.params.name === 'check_links') {
+			const args = (request.params.arguments ?? {}) as { url?: string; sitemap?: string };
+			const result = await checkLinks(args);
+			return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+		}
+
 		throw new Error(`Unknown tool: ${request.params.name}`);
 	});
 

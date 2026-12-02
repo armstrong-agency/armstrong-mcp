@@ -60,7 +60,7 @@ function isBlockedHost(hostname: string): boolean {
 	return false;
 }
 
-function validateUrl(urlString: string): void {
+export function validateUrl(urlString: string): void {
 	let url: URL;
 	
 	try {
