@@ -1,5 +1,6 @@
 import { loadPage } from './page';
 import type { Env } from './types';
+import { analyzeSchema } from './schema';
 
 type Convention = 'client-first' | 'mast' | 'mixed' | 'none';
 
@@ -106,46 +107,9 @@ _To be extracted from border-radius values_
 
 export async function checkSchema(url: string, env: Env) {
 	const page = await loadPage(url, env);
-	
-	const jsonLdMatches = page.html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-	
-	const blocks: Array<{ type: string; valid: boolean; issues: string[] }> = [];
-	
-	for (const match of jsonLdMatches) {
-		const jsonContent = match.match(/<script[^>]*>([\s\S]*?)<\/script>/i)?.[1];
-		if (!jsonContent) continue;
-
-		try {
-			const data = JSON.parse(jsonContent);
-			const type = data['@type'] || 'Unknown';
-			
-			const issues: string[] = [];
-			if (!data['@context']) issues.push('Missing @context');
-			if (!data['@type']) issues.push('Missing @type');
-			
-			blocks.push({
-				type,
-				valid: issues.length === 0,
-				issues,
-			});
-		} catch {
-			blocks.push({
-				type: 'Invalid',
-				valid: false,
-				issues: ['Failed to parse JSON-LD'],
-			});
-		}
+	if (page.status >= 400) {
+		throw new Error(`Page returned HTTP ${page.status}; it may be blocking bots, so its schema can't be checked`);
 	}
-
-	const missing: string[] = [];
-	const foundTypes = blocks.map((b) => b.type);
-	
-	if (!foundTypes.includes('Organization')) missing.push('Organization');
-	if (!foundTypes.includes('WebSite')) missing.push('WebSite');
-
-	return {
-		url: page.finalUrl,
-		blocks,
-		missing,
-	};
+	return analyzeSchema(page.html, page.finalUrl);
 }
+

@@ -142,7 +142,7 @@ export function buildServer(env: Env): Server {
 			},
 			{
 				name: 'check_schema',
-				description: 'Find and validate JSON-LD structured data blocks on a page',
+				description: "Validate a page's JSON-LD structured data (required and recommended properties per type, URLs, dates, @graph) and suggest ready-to-paste markup for what is missing (Organization, WebSite, FAQPage, BreadcrumbList, BlogPosting, VideoObject). Rule-based, free.",
 				inputSchema: {
 					type: 'object',
 					properties: {
