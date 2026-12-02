@@ -14,7 +14,8 @@
 	},
 	"dependencies": {
 		"@modelcontextprotocol/sdk": "^1.32.1",
-		"agents": "^0.0.72"
+		"agents": "^0.0.72",
+		"cheerio": "^1.2.0"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "^1.0.0",
