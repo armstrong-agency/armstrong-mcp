@@ -1,0 +1,26 @@
+{
+  "name": "@armstrong/rules",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rule-based page checks (SEO, accessibility, performance, best practices) plus declarative rules. Merged from @armstrong/evaluator and rules-engine.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rules": "./src/rules/index.ts",
+    "./declarative": "./src/declarative.ts"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10",
+    "@types/node": "^22.0.0"
+  }
+}
