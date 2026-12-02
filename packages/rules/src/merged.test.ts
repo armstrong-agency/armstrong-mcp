@@ -38,9 +38,11 @@ describe("merged rules package", () => {
     const out = evaluateDeclarative("https://example.com", [
       { id: "has-h2", description: "h2", type: "element-count", selector: "h2", expected: 1, message: { pass: "ok", fail: "no" } },
       { id: "has-nav", description: "nav", type: "element-count", selector: "nav", expected: 1, message: { pass: "ok", fail: "no" } },
+      { id: "dom", description: "img", type: "dom-structure", selector: "body img", message: { pass: "ok", fail: "no" } },
+      { id: "attr", description: "alt", type: "attribute-check", selector: "img", expected: "A thing", message: { pass: "ok", fail: "no" } },
       { id: "bad", description: "bad", type: "nope" as never, message: { pass: "ok", fail: "no" } },
     ], page);
-    expect(out.results.map((r: { passed: boolean }) => r.passed)).toEqual([true, false, false]);
-    expect(out.score).toBe(33);
+    expect(out.results.map((r: { passed: boolean }) => r.passed)).toEqual([true, false, true, true, false]);
+    expect(out.score).toBe(60);
   });
 });

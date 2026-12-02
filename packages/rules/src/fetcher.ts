@@ -33,10 +33,21 @@ export async function fetchPage(
 
   let html: string;
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': userAgent },
-    });
+    // Follow redirects by hand so every hop is checked against private hosts.
+    let current = url;
+    let res: Response | undefined;
+    for (let hop = 0; hop <= 5; hop++) {
+      res = await fetch(current, {
+        signal: controller.signal,
+        headers: { 'User-Agent': userAgent },
+        redirect: 'manual',
+      });
+      const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+      if (!location) break;
+      if (hop === 5) throw new Error('Too many redirects');
+      current = assertPublicHttpUrl(new URL(location, current).href).href;
+    }
+    if (!res) throw new Error('No response');
 
     if (!res.ok) {
       throw new Error(`Failed to fetch page: ${res.status} ${res.statusText}`);
