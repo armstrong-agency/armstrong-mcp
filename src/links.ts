@@ -12,13 +12,36 @@ export const LIMITS = {
 	timeoutMs: 8000,
 	concurrency: 6,
 	maxBody: 2 * 1024 * 1024,
+	/** total outbound requests per call (Workers paid plan allows 1000 subrequests) */
+	maxRequests: 400,
+	/** stop starting new requests after this, and return what we have */
+	deadlineMs: 25000,
 };
+
+class BudgetError extends Error {
+	constructor() {
+		super('request budget used up');
+		this.name = 'BudgetError';
+	}
+}
+
+/** Wrap fetch with a shared request count and an overall deadline. */
+function budgeted(f: FetchFn, maxRequests: number, deadlineMs: number): FetchFn {
+	let used = 0;
+	const end = Date.now() + deadlineMs;
+	return (u, i) => {
+		if (used >= maxRequests || Date.now() > end) return Promise.reject(new BudgetError());
+		used++;
+		return f(u, i);
+	};
+}
 
 const USER_AGENT = 'ArmstrongMCP/1.0 link-check (+https://armstrong.so/mcp)';
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 export interface Deps {
 	fetch?: FetchFn;
+	maxRequests?: number;
 }
 
 export interface FoundLink {
@@ -43,6 +66,8 @@ export interface CheckLinksResult {
 	pagesChecked: number;
 	linksChecked: number;
 	skipped: number;
+	/** links found but not checked because the request or time budget ran out */
+	notChecked: number;
 	truncated: boolean;
 	broken: LinkIssue[];
 	redirects: LinkIssue[];
@@ -117,7 +142,8 @@ export function extractLinks(html: string, baseUrl: string): { links: FoundLink[
 }
 
 export function parseSitemap(xml: string): { pages: string[]; sitemaps: string[] } {
-	const locs = (block: string) => [...block.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((x) => decode(x[1].trim()));
+	const locs = (block: string) =>
+		[...block.matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)].map((x) => decode(x[1].replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1').trim()));
 	if (/<sitemapindex/i.test(xml)) return { pages: [], sitemaps: locs(xml) };
 	return { pages: locs(xml), sitemaps: [] };
 }
@@ -173,6 +199,7 @@ export function suggestFix(
 	}
 	if (r.error === 'dns') return { fix: 'The domain does not resolve (or the server could not be reached). Remove the link or replace it with a live source.' };
 	if (r.error === 'timeout') return { fix: 'No response within 8s. Recheck later; if it stays down, replace or remove the link.' };
+	if (r.error === 'bad-redirect') return { fix: 'The server sends a malformed redirect. Replace the link with the real destination.' };
 	if (r.error === 'redirect-loop') return { fix: 'Redirect loop or too many redirects. Replace the link with the real destination.' };
 	if (r.error === 'unreachable') return { fix: 'The server dropped the connection. Recheck later; if it keeps failing, replace or remove the link.' };
 	if (r.error === 'blocked') return { fix: 'Points to a private or blocked host. Replace it with a public URL.' };
@@ -210,6 +237,7 @@ async function timedFetch(f: FetchFn, url: string, method: 'HEAD' | 'GET'): Prom
 
 function classifyError(e: unknown): string {
 	const msg = String((e as Error)?.message ?? e);
+	if (e instanceof BudgetError || /too many subrequests/i.test(msg)) return 'budget';
 	if ((e as Error)?.name === 'AbortError' || /abort|timed? ?out/i.test(msg)) return 'timeout';
 	if (/ENOTFOUND|getaddrinfo|dns|name not resolved|could not resolve|internal error; reference/i.test(msg)) return 'dns';
 	if (/connection (lost|refused|reset)|ECONNREFUSED|ECONNRESET/i.test(msg)) return 'unreachable';
@@ -243,7 +271,11 @@ async function probe(f: FetchFn, url: string, method: 'HEAD' | 'GET'): Promise<P
 		const loc = res.headers.get('location');
 		if (res.status >= 300 && res.status < 400 && loc) {
 			res.body?.cancel().catch(() => {});
-			current = new URL(loc, current).toString();
+			try {
+				current = new URL(loc, current).toString();
+			} catch {
+				return { status: res.status, finalUrl: current, hops: hop, error: 'bad-redirect' };
+			}
 			continue;
 		}
 		// report the final status, but remember that it redirected
@@ -260,7 +292,7 @@ async function checkOne(f: FetchFn, url: string): Promise<Probe> {
 	if (!p.error && [400, 403, 404, 405, 406, 429, 501].includes(p.status) || p.error === 'timeout') {
 		const g = await probe(f, url, 'GET');
 		g.res?.body?.cancel().catch(() => {});
-		if (!g.error || p.error) p = g;
+		if (!g.error || p.error || g.error === 'budget') p = g;
 	}
 	return { status: p.status, finalUrl: p.finalUrl, hops: p.hops, error: p.error };
 }
@@ -304,7 +336,14 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
 	let i = 0;
 	await Promise.all(
 		Array.from({ length: Math.min(n, items.length) }, async () => {
-			while (i < items.length) await fn(items[i++]);
+			while (i < items.length) {
+				const item = items[i++];
+				try {
+					await fn(item);
+				} catch (e) {
+					console.warn('check_links item failed', e);
+				}
+			}
 		}),
 	);
 }
@@ -325,7 +364,7 @@ async function sitemapPages(f: FetchFn, sitemapUrl: string): Promise<string[]> {
 // ---------- main ----------
 
 export async function checkLinks(input: { url?: string; sitemap?: string }, deps: Deps = {}): Promise<CheckLinksResult> {
-	const f: FetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
+	const f = budgeted(deps.fetch ?? ((u, i) => fetch(u, i)), deps.maxRequests ?? LIMITS.maxRequests, LIMITS.deadlineMs);
 	const source = input.sitemap || input.url;
 	if (!source) throw new Error('Pass a url or sitemap');
 	validateUrl(source);
@@ -349,6 +388,7 @@ export async function checkLinks(input: { url?: string; sitemap?: string }, deps
 		pagesChecked: 0,
 		linksChecked: 0,
 		skipped: 0,
+		notChecked: 0,
 		truncated,
 		broken: [],
 		redirects: [],
@@ -399,6 +439,12 @@ export async function checkLinks(input: { url?: string; sitemap?: string }, deps
 	await pool(list, LIMITS.concurrency, async ([url, meta]) => {
 		// pages we already loaded fine need no second request
 		const p: Probe = pageOk.has(url) ? { status: 200, finalUrl: url, hops: 0 } : await checkOne(f, url);
+		if (p.error === 'budget') {
+			// ran out of requests or time: not checked, never reported as broken
+			result.truncated = true;
+			result.notChecked++;
+			return;
+		}
 		result.linksChecked++;
 		const base = { url, status: p.status, linkText: meta.text, foundOn: [...meta.foundOn].sort(), internal: meta.internal };
 		const isBroken = !!p.error || p.status >= 400 || p.status === 0;

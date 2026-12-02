@@ -117,6 +117,30 @@ describe('checkLinks', () => {
 		await expect(checkLinks({}, { fetch: mockFetch({}).fn })).rejects.toThrow(/url or sitemap/);
 	});
 
+	it('stops at the request budget and never reports unchecked links as broken', async () => {
+		const body = Array.from({ length: 10 }, (_, i) => `<a href="/p${i}">p</a>`).join('');
+		const routes: Record<string, Route> = { 'https://s.com/': { status: 200, body } };
+		for (let i = 0; i < 10; i++) routes[`https://s.com/p${i}`] = { status: 200 };
+		const r = await checkLinks({ url: 'https://s.com/' }, { fetch: mockFetch(routes).fn, maxRequests: 5 });
+		expect(r.broken).toHaveLength(0);
+		expect(r.truncated).toBe(true);
+		expect(r.notChecked).toBeGreaterThan(0);
+		expect(r.linksChecked + r.notChecked).toBe(10);
+	});
+
+	it('survives a malformed Location header', async () => {
+		const { fn } = mockFetch({
+			'https://s.com/': { status: 200, body: '<a href="/bad">bad</a>' },
+			'https://s.com/bad': { status: 302, location: 'http://[oops' },
+		});
+		const r = await checkLinks({ url: 'https://s.com/' }, { fetch: fn });
+		expect(r.broken[0]).toMatchObject({ url: 'https://s.com/bad', error: 'bad-redirect' });
+	});
+
+	it('reads CDATA sitemap entries', () => {
+		expect(parseSitemap('<urlset><url><loc><![CDATA[https://s.com/a]]></loc></url></urlset>').pages).toEqual(['https://s.com/a']);
+	});
+
 	it('does not fetch private link targets', async () => {
 		const { fn, calls } = mockFetch({ 'https://s.com/': { status: 200, body: '<a href="http://127.0.0.1/admin">x</a>' } });
 		const r = await checkLinks({ url: 'https://s.com/' }, { fetch: fn });

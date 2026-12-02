@@ -262,9 +262,18 @@ export function buildServer(env: Env): Server {
 		}
 		
 		if (request.params.name === 'check_links') {
-			const args = (request.params.arguments ?? {}) as { url?: string; sitemap?: string };
-			const result = await checkLinks(args);
-			return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+			const raw = (request.params.arguments ?? {}) as Record<string, unknown>;
+			const pick = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+			const args = { url: pick(raw.url), sitemap: pick(raw.sitemap) };
+			if (!args.url && !args.sitemap) {
+				return { isError: true, content: [{ type: 'text', text: 'Pass a url or sitemap (a string).' }] };
+			}
+			try {
+				const result = await checkLinks(args);
+				return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+			} catch (e) {
+				return { isError: true, content: [{ type: 'text', text: `check_links failed: ${(e as Error).message}` }] };
+			}
 		}
 
 		throw new Error(`Unknown tool: ${request.params.name}`);
